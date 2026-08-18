@@ -1,2 +1,86 @@
-# CI/CD pipeline for building and publishing the custom Kasm Rocky Linux 9 
-# workspace image (Remmina, RDM, Wireshark, CopyQ, Chrome) to a container registry. # # Assumes a Dockerfile checked into the repo root (or adjust dockerfilePath below). pool:   name: BC-Lab trigger:   branches:     include:       - main   paths:     include:       - Dockerfile       - azure-pipelines.yml pr:   branches:     include:       - main   paths:     include:       - Dockerfile schedules:   - cron: '0 1 * * *'     displayName: 'Nightly build 1 AM'     branches:       include:         - main     always: true   # run even if there are no code changes since the last run variables:   # Name of the Docker Registry service connection set up in   # Project Settings > Service connections. Points to Docker Hub,   # ACR, or another OCI registry.   dockerRegistryServiceConnection: 'kasminf-registry-connection'   imageRepository: 'arkrcurtis/kasminf'   # Dockerfile location relative to repo root   dockerfilePath: '$(Build.SourcesDirectory)/Dockerfile'   # Static tag used for this specific build variant   imageTag: 'nginx'   DOCKER_BUILDKIT: '1' stages:   - stage: Build     displayName: 'Build and Push Kasm Image'     jobs:       - job: BuildAndPush         displayName: 'Build and Push Docker Image'         timeoutInMinutes: 90   # Kasm base images + dnf/flatpak installs can be slow         steps:           # - script: |           #     hostname           #     hostname -I           #     whoami           #   displayName: 'Identify agent host'           #   condition: succeeded()           - task: Docker@2             displayName: 'Build image'             inputs:               command: 'build'               repository: '$(imageRepository)'               dockerfile: '$(dockerfilePath)'               containerRegistry: '$(dockerRegistryServiceConnection)'               tags: |                 $(imageTag)               arguments: '--pull --label build.id=$(Build.BuildId) --label build.date=$(Build.StartTime)'           - task: QualysCSConnector@5             inputs:               imageID: 'arkrcurtis/kasminf:nginx'               dockerUrl: 'unix:///var/run/docker.sock'               CsService: 'Qualys'           # Only push on actual commits to main; PR builds validate           # the Dockerfile builds cleanly but don't publish.           # - task: Docker@2           #   displayName: 'Push image'           #   condition: succeeded()           #   inputs:           #     command: 'push'           #     repository: '$(imageRepository)'           #     containerRegistry: '$(dockerRegistryServiceConnection)'           #     tags: |           #       $(imageTag)           # - script: |           #     echo "Built and pushed:"           #     echo "  $(imageRepository):$(imageTag)"           #     echo "  $(imageRepository):latest"           #   displayName: 'Summary'           #   condition: succeeded()
+version: "1"
+
+pipeline:
+  name: kasm-rockylinux9-build
+
+agent:
+  pool: BC-Lab
+
+triggers:
+  push:
+    branches:
+      - main
+    paths:
+      - Dockerfile
+      - azure-pipelines.yml
+
+  pull_request:
+    branches:
+      - main
+    paths:
+      - Dockerfile
+
+  schedule:
+    - cron: "0 1 * * *"
+      name: Nightly build 1 AM
+      branches:
+        - main
+      always: true
+
+variables:
+  dockerRegistryServiceConnection: kasminf-registry-connection
+  imageRepository: arkrcurtis/kasminf
+  dockerfilePath: Dockerfile
+  imageTag: nginx
+  DOCKER_BUILDKIT: "1"
+
+stages:
+  - name: Build
+    displayName: Build and Push Kasm Image
+
+    jobs:
+      - name: BuildAndPush
+        displayName: Build and Push Docker Image
+        timeout: 90m
+
+        steps:
+          # Optional diagnostics
+          # - run: |
+          #     hostname
+          #     hostname -I
+          #     whoami
+          #   name: Identify agent host
+
+          - name: Build Docker Image
+            uses: docker/build
+            with:
+              repository: ${imageRepository}
+              dockerfile: ${dockerfilePath}
+              tags:
+                - ${imageTag}
+              arguments:
+                - --pull
+                - --label build.id=${BUILD_ID}
+                - --label build.date=${BUILD_START_TIME}
+
+          - name: Qualys Container Scan
+            uses: qualys/container-scan
+            with:
+              image: arkrcurtis/kasminf:nginx
+              dockerSocket: unix:///var/run/docker.sock
+              serviceConnection: Qualys
+
+          # Publish only for main branch builds
+          # - name: Push Docker Image
+          #   if: branch == "main"
+          #   uses: docker/push
+          #   with:
+          #     repository: ${imageRepository}
+          #     tags:
+          #       - ${imageTag}
+
+          # - run: |
+          #     echo "Built and pushed:"
+          #     echo "  ${imageRepository}:${imageTag}"
+          #     echo "  ${imageRepository}:latest"
+          #   name: Summary
